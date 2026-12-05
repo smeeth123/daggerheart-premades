@@ -13,6 +13,10 @@ export function readyHelp(actor){
  return [...(actor?.effects??[])].filter(e=>!e.disabled&&!e.isSuppressed&&Number.isInteger(e.flags?.[ID]?.helpAlly?.value)&&e.flags[ID].helpAlly.value>=1&&e.flags[ID].helpAlly.value<=8)
   .map(e=>({id:e.id,...e.flags[ID].helpAlly}));
 }
+function eligibleHelp(actor,actionType,trait){
+ const spellcast=actionType==='action'&&trait&&trait===actor.system?.spellcastModifierTrait?.key;
+ return readyHelp(actor).filter(row=>!row.enchantedAid||spellcast);
+}
 function characters(){
  const actors=new Map([...game.actors].filter(a=>a.type==='character'&&!a.pack).map(a=>[a.uuid,a]));
  for(const scene of game.scenes??[])for(const token of scene.tokens??[])if(token.actor?.type==='character')actors.set(token.actor.uuid,token.actor);
@@ -76,7 +80,10 @@ export async function claimHelp(request,{user}){
   if(request.release)throw Error('Help cannot be saved for another action.');
   if(existing)return existing.rows;
   if(!Array.isArray(request.ids)||request.ids.length>100||request.ids.some(id=>typeof id!=='string'))throw Error('Invalid prepared help.');
-  const rows=readyHelp(actor).filter(row=>request.ids.includes(row.id));
+  if(request.refresh===true&&(request.actionType!=='action'||request.trait!==null&&typeof request.trait!=='string'))throw Error('Invalid Help an Ally action.');
+  // At roll submission the GM selects current help, even if its creation has
+  // not yet reached the rolling client. Older explicit-ID claims remain valid.
+  const rows=request.refresh===true?eligibleHelp(actor,request.actionType,request.trait):readyHelp(actor).filter(row=>request.ids.includes(row.id));
   const sources=rows.map(row=>actor.effects.get(row.id).toObject());
   if(rows.length){
    try{
@@ -115,8 +122,7 @@ export async function promptHelp(helper){
 export function snapshotHelp(config){
  if(config[ID]?.helpAlly)return;
  const actor=config.data?.parent;if(actor?.type!=='character')return;
- const spellcast=config.actionType==='action'&&config.roll?.trait&&config.roll.trait===actor.system?.spellcastModifierTrait?.key;
- config[ID]={...config[ID],helpAlly:{rows:readyHelp(actor).filter(row=>!row.enchantedAid||spellcast)}};
+ config[ID]={...config[ID],helpAlly:{rows:eligibleHelp(actor,config.actionType,config.roll?.trait)}};
 }
 export function selectedHelp(options){return options.actionType==='action'?options[ID]?.helpAlly?.rows??[]:[];}
 export function addHelpTerms(roll){
@@ -155,12 +161,17 @@ export function installHelpRoll(Duality,claim=data=>dispatch(CLAIM,data)){
  };
  Duality.prototype._evaluateTotal=function(...args){updateHelpAdjustment(this);return total.apply(this,args);};
  Duality.buildEvaluate=async function(roll,config,...args){
-  const rows=selectedHelp(config);
-  if(!rows.length)return evaluate.call(this,roll,config,...args);
-  const request={id:foundry.utils.randomID(),actorUuid:config.data.parent.uuid,ids:rows.map(row=>row.id)};
+  const actor=config.data?.parent;
+  if(config.actionType!=='action'||actor?.type!=='character')return evaluate.call(this,roll,config,...args);
+  // A rebuild/reroll of this submitted action keeps its original claim. Help
+  // granted after that claim belongs to the following action.
+  if(config[ID]?.helpAlly?.claimId)return evaluate.call(this,roll,config,...args);
+  const rows=selectedHelp(config),request={id:foundry.utils.randomID(),actorUuid:actor.uuid,ids:rows.map(row=>row.id),refresh:true,actionType:config.actionType,trait:config.roll?.trait??null};
   const accepted=await claim(request);
+  config[ID]??={};
   config[ID].helpAlly={...config[ID].helpAlly,rows:accepted,claimId:request.id};roll.options[ID]={...roll.options[ID],helpAlly:config[ID].helpAlly};
-  roll.constructFormula(config);return evaluate.call(this,roll,config,...args);
+  if(rows.length||accepted.length)roll.constructFormula(config);
+  return evaluate.call(this,roll,config,...args);
  };
 }
 export function helpFormulaPreview(roll){
