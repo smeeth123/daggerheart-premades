@@ -125,9 +125,10 @@ export async function handleResolution(data,{user}){
 function receiveView(view){
   if(view.coordinator===localView.coordinator&&(view.revision??0)<(localView.revision??0))return true;
   localView=view;
-  if(view.sessions.length||view.notices.length){
+  const pending=view.sessions.some(session=>session.phase==='Pending'||session.phase==='Resolving');
+  if(pending||view.notices.length){
     openPendingDecisions();
-  }else if(panel?.rendered)void panel.render();
+  }else if(panel)void panel.close();
   return true;
 }
 export function openPendingDecisions(){if(!Panel)return;panel??=new Panel();void panel.render({force:true});}
@@ -232,7 +233,10 @@ export function registerResolutionManager(){
         for(const node of element.querySelectorAll('[data-deadline]'))node.textContent=Number(node.dataset.deadline)?decisionCountdown(Number(node.dataset.deadline)):'';
       },250);
     }
-    async close(...args){clearInterval(this.countdown);return super.close(...args);}
+    async close(...args){
+      clearInterval(this.countdown);
+      try{return await super.close(...args);}finally{clearInterval(this.countdown);}
+    }
   };
   const Dialog=foundry.applications.api.DialogV2,native=Dialog.wait;
   Dialog.wait=async function(config,...args){
